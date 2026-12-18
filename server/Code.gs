@@ -6,7 +6,7 @@
  *
  * 서버 파일을 고칠 때마다 아래 버전 번호를 올립니다.
  */
-const SERVER_VERSION = '1.8.0';
+const SERVER_VERSION = '1.9.0';
 
 const CONFIG = {
   TZ: 'Asia/Seoul',
@@ -43,8 +43,8 @@ const SHEET_DEFS = {
   sets: {
     name: '세트',
     headers: ['세트ID', '세트이름', '학교', '선지수', '사용', '메모'],
-    extra: ['주차', '결과공개', '종류', '학년', '서답형배점'], // 주차: v1.1.0, 결과공개: v1.2.0, 종류·학년: v1.4.0, 서답형배점: v1.6.0. 칸이 없어도 동작
-    text: ['세트ID', '세트이름', '학교', '사용', '종류', '학년', '서답형배점'],
+    extra: ['주차', '결과공개', '종류', '학년', '서답형배점', '시험기간'], // 주차: v1.1.0, 결과공개: v1.2.0, 종류·학년: v1.4.0, 서답형배점: v1.6.0, 시험기간: v1.9.0. 칸이 없어도 동작
+    text: ['세트ID', '세트이름', '학교', '사용', '종류', '학년', '서답형배점', '시험기간'],
     notes: {
       '세트ID': '세트마다 겹치지 않게 정하는 이름. 예: 1107-가나고-1. 문항 탭에도 똑같이 써요.',
       '세트이름': '학생 화면에 보이는 이름이에요.',
@@ -55,6 +55,7 @@ const SHEET_DEFS = {
       '종류': '비우면 내신. 학교별 기출 모의평가는 "모의평가"라고 써요. 학생 목록과 누적 리포트에서 따로 보여요.',
       '학년': '비우면 그 학교 전체. 숫자(예: 1)를 쓰면 학생 탭 학년이 같은 학생에게만 보여요.',
       '결과공개': 'Y면 학생이 제출 뒤 점수와 틀린 문항을 봐요. 비우면 학생에게는 자기가 칠한 답만 보여요(선생님 화면에는 항상 점수가 보여요). 나중에 Y로 바꾸면 그때부터 공개돼요.',
+      '시험기간': '비워 두면 지금 시험기간(설정 탭 지금시험기간)의 세트예요. 시험이 끝나면 메뉴 [내신 관리 → 새 시험기간 시작하기]가 끝난 기간 이름(예: 2026-2기말)을 채워요. 누적 리포트·성적 추이·학부모 화면이 시험기간별로 나뉘어 보여요.',
       '서답형배점': '서답형이 있는 세트만 써요. 서답형 문항별 만점을 쉼표로 (예: 4,4,4,4,4 → 서답형 20점, 객관식은 80점으로 환산). 서답형 점수는 [서답형] 탭에 적어요. 이 칸을 쓴 세트는 학생에게 점수를 보여 주지 않아요.'
     }
   },
@@ -563,10 +564,15 @@ function apiParentReport_(req) {
   if (s.mustChange) throw userErr_('처음 로그인했어요. 먼저 비밀번호를 바꿔 주세요.', 'MUST_CHANGE');
   const st = findStudent_(readTable_('students'), s.sid);
   const school = norm_(st['학교']);
-  const setById = setsById_();
+  const setList = loadSets_();
+  const setById = {};
+  setList.forEach(function (x) { setById[x.id] = x; });
   const items = loadItems_();
   const kindOf = function (r) { const set = setById[norm_(r['세트ID'])]; return set ? set.kind : KIND_NAESIN; };
-  const subsAll = readTable_('submissions').rows.filter(function (r) { return norm_(r['학교']) === school; });
+  const subsSchool = readTable_('submissions').rows.filter(function (r) { return norm_(r['학교']) === school; });
+  // v1.9.0: 고른 시험기간만 (반 평균도 그 기간 안에서)
+  const ps = periodScope_(req.period, setList, subsSchool.filter(function (r) { return String(r['학생ID']) === s.sid; }));
+  const subsAll = ps ? subsSchool.filter(ps.match) : subsSchool;
   const mineAll = subsAll.filter(function (r) { return String(r['학생ID']) === s.sid; });
   // v1.6.0: 서답형 세트는 합계로, 채점 전이면 추세·반 평균에서 뺌 (다른 세트는 그대로)
   const essays = loadEssays_();
@@ -625,7 +631,9 @@ function apiParentReport_(req) {
     naesin: trendOf(KIND_NAESIN, '주차'),
     mock: trendOf(KIND_MOCK, '회'),
     weak: weakTags_(all.tags),
-    tags: all.tags
+    tags: all.tags,
+    periods: ps ? ps.periods : [], // v1.9.0
+    period: ps ? ps.selected : ''
   };
 }
 
@@ -763,11 +771,17 @@ function apiMyTrend_(req) {
   const s = getSession_(req.token, 'student');
   requireChanged_(s);
   findStudent_(readTable_('students'), s.sid);
-  const setById = setsById_();
+  const setList = loadSets_();
+  const setById = {};
+  setList.forEach(function (x) { setById[x.id] = x; });
   const items = loadItems_();
-  const mine = readTable_('submissions').rows.filter(function (r) { return String(r['학생ID']) === s.sid; });
+  const mineAll = readTable_('submissions').rows.filter(function (r) { return String(r['학생ID']) === s.sid; });
   // v1.2.0: 결과를 공개한 세트만 학생 추이에 넣음
-  const rows = mine.filter(function (r) { const set = setById[norm_(r['세트ID'])]; return set && set.reveal; });
+  const revealed = function (r) { const set = setById[norm_(r['세트ID'])]; return set && set.reveal; };
+  // v1.9.0: 고른 시험기간만 (지금 시험기간을 안 정했으면 전부)
+  const ps = periodScope_(req.period, setList, mineAll.filter(revealed));
+  const mine = ps ? mineAll.filter(ps.match) : mineAll;
+  const rows = mine.filter(revealed);
   // v1.4.0: 주차별 점수는 내신만, 모의평가는 회차별로 따로. 세부항목은 함께 집계.
   const isMock = function (r) { const set = setById[norm_(r['세트ID'])]; return set && set.kind === KIND_MOCK; };
   const st = buildStats_(rows.filter(function (r) { return !isMock(r); }), setById, items);
@@ -790,13 +804,28 @@ function apiMyTrend_(req) {
     weak: weakTags_(st.tags),
     tags: st.tags,
     submitted: rows.length,
-    unweeked: st.unweeked
+    unweeked: st.unweeked,
+    periods: ps ? ps.periods : [], // v1.9.0
+    period: ps ? ps.selected : ''
   };
 }
 
 function apiTeacherTrend_(req) {
   getSession_(req.token, 'teacher');
-  const students = readTable_('students').rows.filter(function (r) { return isActive_(r) && norm_(r['이름']); });
+  const setList = loadSets_();
+  const setById = {};
+  setList.forEach(function (x) { setById[x.id] = x; });
+  const allSubs = readTable_('submissions').rows;
+  // v1.9.0: 고른 시험기간의 제출만. 지금 기간은 재원생, 지난 기간은 그 기간에 낸 학생(퇴원생 포함)
+  const ps = periodScope_(req.period, setList, allSubs);
+  const subsP = ps ? allSubs.filter(ps.match) : allSubs;
+  const past = !!(ps && !ps.isCurrent);
+  const took = {};
+  if (past) subsP.forEach(function (r) { took[String(r['학생ID'])] = true; });
+  const students = readTable_('students').rows.filter(function (r) {
+    if (!norm_(r['이름'])) return false;
+    return past ? !!took[String(r['학생ID'])] : isActive_(r);
+  });
   const schools = [];
   students.forEach(function (r) {
     const sc = String(r['학교'] == null ? '' : r['학교']).trim();
@@ -805,13 +834,12 @@ function apiTeacherTrend_(req) {
   schools.sort(function (a, b) { return a.localeCompare(b, 'ko'); });
   const school = schools.indexOf(String(req.school || '')) >= 0 ? String(req.school) : (schools[0] || '');
 
-  const setById = setsById_();
   const items = loadItems_();
   const kind = req.kind === KIND_MOCK ? KIND_MOCK : KIND_NAESIN; // v1.4.0
   const suffix = kind === KIND_MOCK ? '회' : '주차';
   const kindOf = function (r) { const set = setById[norm_(r['세트ID'])]; return set ? set.kind : KIND_NAESIN; };
   const bySid = {};
-  readTable_('submissions').rows.forEach(function (r) {
+  subsP.forEach(function (r) {
     if (kindOf(r) !== kind) return;
     const sid = String(r['학생ID']);
     (bySid[sid] = bySid[sid] || []).push(r);
@@ -836,6 +864,7 @@ function apiTeacherTrend_(req) {
     return {
       name: String(r['이름']).trim(),
       grade: String(r['학년'] == null ? '' : r['학년']).trim(),
+      left: !isActive_(r), // v1.9.0: 지난 기간 보기에서 퇴원생 표시
       weeks: weeks,
       avg: st.avg,
       weak: weakTags_(stTags.tags),
@@ -862,8 +891,127 @@ function apiTeacherTrend_(req) {
     weeks: weeks,
     students: list,
     unweekedSets: Object.keys(unweeked).map(function (id) { return { setId: id, title: unweeked[id] }; }),
-    pendingEssay: Object.keys(pendingEssay).map(function (id) { return { setId: id, title: setById[id] ? setById[id].title : id, n: pendingEssay[id] }; }) // v1.6.0
+    pendingEssay: Object.keys(pendingEssay).map(function (id) { return { setId: id, title: setById[id] ? setById[id].title : id, n: pendingEssay[id] }; }), // v1.6.0
+    periods: ps ? ps.periods : [], // v1.9.0
+    period: ps ? ps.selected : '',
+    pastPeriod: past
   };
+}
+
+/* ───────────── 시험기간 (v1.9.0에 추가) ─────────────
+ * 설정 탭 '지금시험기간'에 지금 시험기간 이름(예: 2027-1중간)을 둠.
+ * 세트 탭 '시험기간' 칸이 빈 세트 = 지금 시험기간. 그래서 평소에는 이 칸을 안 써도 됨.
+ * 시험이 끝나면 메뉴 [새 시험기간 시작하기]: 빈 칸에 끝난 기간 이름을 채우고, 지난 세트의 사용 칸을 비우고,
+ * (고르면) 재원생 학년을 1 올리고(3학년은 그대로), 지금시험기간을 새 이름으로 바꿈.
+ * 누적 리포트·학생 성적 추이·학부모 리포트는 처음에 지금 시험기간만 보여 주고, 지난 기간은 골라서 봄.
+ * 지금시험기간이 비어 있으면 예전과 똑같이 전부 보여 줌(거르지 않음).
+ */
+const PERIOD_KEY = '지금시험기간';
+const PERIOD_NOTE = '지금 시험기간 이름이에요. 메뉴 [내신 관리 → 새 시험기간 시작하기]로 바꿔요. 세트 탭 시험기간 칸이 빈 세트는 이 기간이에요.';
+const PERIOD_MAX_LEN = 30;
+
+function currentPeriod_() {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_DEFS.settings.name)) return '';
+  const r = readTable_('settings').rows.filter(function (x) { return norm_(x['항목']) === PERIOD_KEY; })[0];
+  return r ? String(r['값'] == null ? '' : r['값']).trim() : '';
+}
+
+function setSetting_(key, value, note) {
+  const t = readTable_('settings');
+  const r = t.rows.filter(function (x) { return norm_(x['항목']) === key; })[0];
+  if (r) t.set(r, '값', value);
+  else t.append({ '항목': key, '값': value, '설명': note || '' });
+}
+
+/**
+ * 시험기간 고르기. 지금시험기간이 없으면 null(거르지 않음).
+ * periods: 이 사람 기록이 있는 지난 기간(세트 탭에 처음 나온 순서) + 지금 기간(맨 뒤, 기록이 없어도)
+ * selected: 고른 기간(모르는 이름이면 지금 기간). 이름은 띄어쓰기를 무시하고 비교.
+ */
+function periodScope_(reqPeriod, setList, rows) {
+  const cur = currentPeriod_();
+  if (!cur) return null;
+  const curKey = norm_(cur);
+  const byId = {};
+  setList.forEach(function (x) { byId[x.id] = x; });
+  const keyOf = function (set) { return set ? norm_(set.period || cur) : ''; };
+  const has = {};
+  rows.forEach(function (r) { const k = keyOf(byId[norm_(r['세트ID'])]); if (k) has[k] = true; });
+  const names = {};
+  const order = [];
+  setList.forEach(function (x) {
+    const k = keyOf(x);
+    if (k && k !== curKey && has[k] && !(k in names)) { names[k] = x.period; order.push(k); }
+  });
+  order.push(curKey);
+  names[curKey] = cur;
+  const want = norm_(reqPeriod);
+  const sel = order.indexOf(want) >= 0 ? want : curKey;
+  return {
+    current: cur,
+    selected: names[sel],
+    isCurrent: sel === curKey,
+    periods: order.map(function (k) { return { name: names[k], current: k === curKey }; }),
+    match: function (r) { return keyOf(byId[norm_(r['세트ID'])]) === sel; }
+  };
+}
+
+/**
+ * 새 시험기간 시작. dryRun이면 바꾸지 않고 무엇이 바뀔지만 돌려줌(메뉴 확인 창용).
+ * 새 기간 이름을 미리 적어 둔 세트는 건드리지 않음.
+ */
+function newPeriod_(oldName, newName, raiseGrade, dryRun) {
+  oldName = String(oldName == null ? '' : oldName).trim();
+  newName = String(newName == null ? '' : newName).trim();
+  if (!oldName) throw userErr_('끝나는 시험기간 이름을 적어 주세요. 예: 2026-2기말');
+  if (!newName) throw userErr_('새 시험기간 이름을 적어 주세요. 예: 2027-1중간');
+  if (oldName.length > PERIOD_MAX_LEN || newName.length > PERIOD_MAX_LEN) throw userErr_('시험기간 이름은 ' + PERIOD_MAX_LEN + '자 안으로 적어 주세요.');
+  if (norm_(oldName) === norm_(newName)) throw userErr_('끝나는 기간과 새 기간 이름이 같아요. 다르게 적어 주세요.');
+  const run = function () {
+    const sets = readTable_('sets');
+    if (!sets.has('시험기간')) throw userErr_('[세트] 탭에 [시험기간] 칸이 없어요. 시트 메뉴 [내신 관리 → ① 시트 탭 만들기]를 먼저 한 번 눌러 주세요.', 'SETUP');
+    const res = { oldName: oldName, newName: newName, stamped: [], turnedOff: [], raiseGrade: !!raiseGrade, raised: 0, kept: [], noGrade: [] };
+    sets.rows.forEach(function (r) {
+      if (!norm_(r['세트ID'])) return;
+      const p = String(r['시험기간'] == null ? '' : r['시험기간']).trim();
+      if (p && norm_(p) === norm_(newName)) return;
+      const title = String(r['세트이름'] == null || r['세트이름'] === '' ? r['세트ID'] : r['세트이름']).trim();
+      if (!p) { res.stamped.push(title); if (!dryRun) sets.set(r, '시험기간', oldName); }
+      if (isYes_(r['사용'])) { res.turnedOff.push(title); if (!dryRun) sets.set(r, '사용', ''); }
+    });
+    if (raiseGrade) {
+      const st = readTable_('students');
+      st.rows.forEach(function (r) {
+        if (!norm_(r['이름']) || !isActive_(r)) return;
+        const name = String(r['이름']).trim();
+        const g = String(r['학년'] == null ? '' : r['학년']).trim();
+        const m = g.match(/\d+/);
+        if (!m) { res.noGrade.push(name); return; }
+        if (Number(m[0]) >= 3) { res.kept.push(name); return; }
+        res.raised++;
+        if (!dryRun) st.set(r, '학년', g.replace(/\d+/, String(Number(m[0]) + 1)));
+      });
+    }
+    if (!dryRun) setSetting_(PERIOD_KEY, newName, PERIOD_NOTE);
+    return res;
+  };
+  return dryRun ? run() : withLock_(run);
+}
+
+function newPeriodText_(x, done) {
+  const list = function (arr) { return arr.length > 6 ? arr.slice(0, 6).join(', ') + ' 외 ' + (arr.length - 6) + '개' : arr.join(', '); };
+  const lines = [];
+  lines.push('· 시험기간 칸이 빈 세트 ' + x.stamped.length + '개' + (done ? '에 "' + x.oldName + '"을(를) 적었어요' : '에 "' + x.oldName + '"을(를) 적어요') + (x.stamped.length ? ' (' + list(x.stamped) + ')' : ''));
+  lines.push('· 학생 화면 목록에서 ' + (done ? '내린' : '내릴') + ' 세트 ' + x.turnedOff.length + '개 (사용 칸 Y 지움)');
+  if (x.raiseGrade) {
+    lines.push('· 재원생 ' + x.raised + '명 학년 +1' + (done ? ' 했어요' : ''));
+    if (x.kept.length) lines.push('  (3학년 이상이라 그대로: ' + x.kept.join(', ') + ')');
+    if (x.noGrade.length) lines.push('  (학년 칸이 비어 그대로: ' + x.noGrade.join(', ') + ')');
+  } else {
+    lines.push('· 학년은 그대로');
+  }
+  lines.push('· 지금 시험기간: ' + x.newName);
+  return lines.join('\n');
 }
 
 /* ───────────── 서답형 합산 (v1.6.0에 추가) ─────────────
@@ -1257,7 +1405,8 @@ function loadSets_() {
       reveal: isYes_(r['결과공개']) && !essay, // v1.2.0 (v1.6.0: 서답형이 있는 세트는 학생에게 비공개)
       kind: parseKind_(r['종류']),    // v1.4.0
       grade: gradeKey_(r['학년']),    // v1.4.0
-      essay: essay                    // v1.6.0: null이면 객관식만
+      essay: essay,                   // v1.6.0: null이면 객관식만
+      period: String(r['시험기간'] == null ? '' : r['시험기간']).trim() // v1.9.0: 비었으면 지금 시험기간
     };
   });
 }
@@ -1583,6 +1732,8 @@ function onOpen() {
     .addSeparator()
     .addItem('선택한 세트 서답형 입력표 만들기', 'menuEssaySheet')
     .addSeparator()
+    .addItem('새 시험기간 시작하기 (시험이 끝났을 때)', 'menuNewPeriod')
+    .addSeparator()
     .addItem('서버 버전 보기', 'menuVersion')
     .addToUi();
 }
@@ -1667,6 +1818,35 @@ function menuEssaySheet() {
     return '· ' + x.title + ': 새로 ' + x.added + '명' + (x.kept ? ', 이미 있던 ' + x.kept + '명은 점수 칸 그대로' : '') +
       ' (객관식 ' + x.mcqMax + '점 + 서답형 ' + x.max + '점, 서답형 ' + x.count + '칸)';
   }).join('\n') + '\n\n[서답형] 탭에서 서답형1~ 칸에 점수를 적어 주세요. 0점은 0, 아직 채점 안 했으면 비워 두세요.\n앱에서 OMR을 늦게 낸 학생이 있으면 이 메뉴를 다시 누르면 줄이 더해져요.', ui.ButtonSet.OK);
+}
+
+function menuNewPeriod() { // v1.9.0
+  const ui = SpreadsheetApp.getUi();
+  const title = '새 시험기간 시작하기';
+  let oldName = currentPeriod_();
+  if (!oldName) {
+    const a = ui.prompt(title + ' (1/3)', '지금까지 쓴 세트들의 시험기간 이름을 적어 주세요.\n예: 2026-2기말', ui.ButtonSet.OK_CANCEL);
+    if (a.getSelectedButton() !== ui.Button.OK) return;
+    oldName = a.getResponseText().trim();
+  }
+  const b = ui.prompt(title + ' (2/3)', '끝나는 시험기간: ' + oldName + '\n\n새로 시작하는 시험기간 이름을 적어 주세요.\n예: 2027-1중간', ui.ButtonSet.OK_CANCEL);
+  if (b.getSelectedButton() !== ui.Button.OK) return;
+  const newName = b.getResponseText().trim();
+  const g = ui.alert(title + ' (3/3)', '재원생 학년을 1씩 올릴까요?\n\n2학기 기말이 끝나고 새 학년이 될 때만 [예]를 눌러 주세요. 3학년은 올리지 않아요.', ui.ButtonSet.YES_NO_CANCEL);
+  if (g !== ui.Button.YES && g !== ui.Button.NO) return;
+  const raise = g === ui.Button.YES;
+  let plan;
+  try { plan = newPeriod_(oldName, newName, raise, true); } catch (e) { ui.alert(e.message); return; }
+  const ok = ui.alert('이대로 할까요?', newPeriodText_(plan, false) +
+    '\n\n지난 기록은 지워지지 않고, 누적 리포트·성적 추이·학부모 화면에서 시험기간을 골라 볼 수 있어요.' +
+    (raise ? '\n학년은 되돌리기 번거로우니 한 번 더 확인해 주세요.' : ''), ui.ButtonSet.OK_CANCEL);
+  if (ok !== ui.Button.OK) return;
+  try {
+    const res = newPeriod_(oldName, newName, raise, false);
+    ui.alert('새 시험기간을 시작했어요', newPeriodText_(res, true) + '\n\n이제 새 세트는 시험기간 칸을 비워 두고 넣으면 돼요.', ui.ButtonSet.OK);
+  } catch (e) {
+    ui.alert(e.message);
+  }
 }
 
 function menuVersion() {

@@ -158,13 +158,20 @@
   .myans-cell .ch { font-size: 19px; font-weight: 700; letter-spacing: 1px; }
   .myans-cell.blank .ch { font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: 0; }
   .kind { display: inline-block; font-size: 11px; font-weight: 700; color: var(--omr); border: 1px solid #f1c4cb; background: var(--omr-soft); border-radius: 10px; padding: 0 7px; margin-right: 6px; vertical-align: 1px; }
+  /* 시험기간 고르기 (v1.9.0 서버와 함께) */
+  .ptabs { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 16px; padding-bottom: 2px; scrollbar-width: none; }
+  .ptabs::-webkit-scrollbar { display: none; }
+  .ptab { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; border: 1.5px solid var(--line); background: #fff; color: var(--ink); font-size: 14px; font-weight: 700; cursor: pointer; }
+  .ptab.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .ptab small { font-weight: 600; opacity: .7; margin-left: 4px; font-size: 12px; }
+  .pline { color: var(--muted); font-size: 14px; margin: 0 0 14px; }
 </style>
 </head>
 <body>
 <main id="app" class="app" aria-live="polite"></main>
 <div id="modal" class="modal" hidden></div>
 <script>
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const KEY = 'naesin.student';
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal');
@@ -475,18 +482,29 @@ function showSubmitted(title, answers) {
 }
 
 /* ── 내 성적 추이 (v1.1.0) ── */
-async function showTrend() {
+/* 시험기간 버튼 (서버 v1.9.0). 기간이 하나뿐이면 이름만 한 줄로 */
+function periodTabs(r, go) {
+  const ps = r.periods || [];
+  if (ps.length > 1) return el('div', { class: 'ptabs', role: 'group', 'aria-label': '시험기간 고르기' },
+    ps.map((p) => el('button', { type: 'button', class: 'ptab' + (p.name === r.period ? ' on' : ''), 'aria-pressed': String(p.name === r.period), onclick: () => go(p.name) },
+      p.name, p.current ? el('small', {}, '지금') : null)));
+  return r.period ? el('div', { class: 'pline' }, `${r.period} 시험기간`) : null;
+}
+async function showTrend(period) {
   const s = session();
   if (!s) return showLogin();
   loading();
   let r;
-  try { r = await api('myTrend', { token: s.token }); }
+  try { r = await api('myTrend', { token: s.token, period: period || undefined }); }
   catch (e) { if (!handleCommon(e)) { showHome(); alertSheet(e.message); } return; }
   const back = el('div', {}, el('button', { class: 'link', style: 'padding-left:0;margin-bottom:6px', onclick: () => showHome() }, '← 목록으로'));
   const hiddenNote = r.hidden ? el('div', { class: 'hint', style: 'margin:-8px 0 14px' }, `점수를 공개하지 않은 테스트 ${r.hidden}개는 여기에 들어가지 않아요.`) : null;
+  const ptabs = periodTabs(r, (p) => showTrend(p));
   if (!r.submitted) {
-    screen(back, el('h1', {}, '내 성적 추이'), hiddenNote,
-      el('div', { class: 'card empty' }, r.hidden ? '아직 점수가 공개된 테스트가 없어요.' : '아직 기록이 없어요.', el('br'), '테스트를 풀면 주차별로 쌓여요.'));
+    const others = (r.periods || []).length > 1;
+    screen(back, el('h1', {}, '내 성적 추이'), ptabs, hiddenNote,
+      el('div', { class: 'card empty' }, r.hidden ? '아직 점수가 공개된 테스트가 없어요.' : (r.period ? '이번 시험기간에는 아직 기록이 없어요.' : '아직 기록이 없어요.'), el('br'),
+        others ? '지난 시험기간 기록은 위 버튼으로 볼 수 있어요.' : '테스트를 풀면 주차별로 쌓여요.'));
     return;
   }
   const chartCard = r.weeks.length ? el('div', { class: 'card' },
@@ -516,7 +534,7 @@ async function showTrend() {
       ariaLabel: '모의평가 회차별 점수: ' + mock.weeks.map((w) => `${w.label} ${fmtScore(w.score)}점`).join(', ')
     }),
     mock.weeks.slice().reverse().map((w) => el('div', { class: 'wk-set' }, el('span', {}, `${w.label} · ${w.sets.map((x) => x.title).join(', ')}`), el('span', {}, `${fmtScore(w.score)}점`)))) : null;
-  screen(back, el('h1', {}, '내 성적 추이'), hiddenNote, chartCard, mockCard, weakCard, listCard);
+  screen(back, el('h1', {}, '내 성적 추이'), ptabs, hiddenNote, chartCard, mockCard, weakCard, listCard);
 }
 function tagBar(t) {
   return el('div', { class: 'tagbar' },

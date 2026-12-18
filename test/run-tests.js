@@ -1098,6 +1098,171 @@ test('누적 리포트 주차별: 서답형 채점 전 세트도 틀린 문항�
   assert.strictEqual(st.weeks[1].score, 80);
 });
 
+/* ── v1.9.0: 시험기간 ── */
+
+const OLD_P = '2026-2기말';
+const NEW_P = '2027-1중간';
+function setStudent(g, name, header, value) {
+  const sh = g.sheet('학생');
+  const col = sh.data[0].indexOf(header) + 1;
+  const row = sh.objects().find((x) => x.이름 === name)._row;
+  sh.setCell(row, col, value);
+}
+function stu(g, name) { return g.sheet('학생').objects().find((x) => x.이름 === name); }
+function setRow(g, id) { return g.sheet('세트').objects().find((x) => x.세트ID === id); }
+function addNewSet(g, extra) {
+  g.sheet('세트').addRow(Object.assign({ 세트ID: 'NEW-A-1', 세트이름: '[가짜] 새 기간 1주차', 학교: '샘플고A', 사용: 'Y', 주차: 1, 결과공개: 'Y' }, extra || {}));
+  ['1', '2', '3', '4'].forEach((k, i) => g.sheet('문항').addRow({ 세트ID: 'NEW-A-1', 번호: i + 1, 정답: k, 단원: '현대시', 세부항목: '시어의 의미' }));
+}
+function settingOf(g, key) { const r = g.sheet('설정').objects().find((x) => String(x.항목).replace(/\s/g, '') === key); return r ? r.값 : undefined; }
+
+test('시트 탭 만들기: 세트 탭에 시험기간 칸이 생긴다 (v1.9.0)', () => {
+  const g = loadGas();
+  g.ctx.setupSheets_();
+  assert.ok(g.sheet('세트').data[0].includes('시험기간'));
+  assert.strictEqual(g.sheet('설정').objects().length, 4, '설정 탭은 메뉴를 누르기 전까지 그대로');
+});
+
+test('지금 시험기간을 정하기 전에는 예전과 똑같다: 기간 목록 없음, 전부 보임 (v1.9.0)', () => {
+  const g = fresh({ now: '2026-12-10T18:00:00+09:00' });
+  const t = studentReady(g, '샘플고A', '가상학생01');
+  ok(g.call('submit', { token: t, setId: 'DEMO-A-1', answers: KEY_A }));
+  const tt = teacherReady(g);
+  const r = ok(g.call('teacherTrend', { token: tt, period: '아무거나' }));
+  assert.deepStrictEqual([r.periods, r.period, r.pastPeriod], [[], '', false]);
+  assert.strictEqual(r.students[0].weeks[1].score, 100);
+  const my = ok(g.call('myTrend', { token: t }));
+  assert.deepStrictEqual([my.periods, my.period, my.weeks.length], [[], '', 1]);
+  const code = parentCodes(g, ['가상학생01'])['가상학생01'];
+  const pr = ok(g.call('parentReport', { token: parentReady(g, '샘플고A', '가상학생01', code) }));
+  assert.deepStrictEqual([pr.periods, pr.submitted], [[], 1]);
+});
+
+test('새 시험기간 시작: 빈 칸 채우기·사용 끄기·학년 올리기(퇴원·3학년·빈 학년은 그대로)·지금시험기간 (v1.9.0)', () => {
+  const g = fresh();
+  g.sheet('학생').addRow({ 이름: '가상학생11', 학교: '샘플고A', 학년: '고1' });
+  g.sheet('학생').addRow({ 이름: '가상학생12', 학교: '샘플고B', 학년: '3' });
+  g.sheet('학생').addRow({ 이름: '가상학생13', 학교: '샘플고B', 학년: '' });
+  addNewSet(g, { 시험기간: NEW_P }); // 새 기간 이름을 미리 적어 둔 세트
+  setCell(g, 'DEMO-A-1', '시험기간', '2026-2학기 중간'); // 이미 다른 기간이 적힌 세트
+
+  const before = JSON.stringify([g.sheet('세트').data, g.sheet('학생').data, g.sheet('설정').data]);
+  const plan = g.ctx.newPeriod_(OLD_P, NEW_P, true, true);
+  assert.strictEqual(JSON.stringify([g.sheet('세트').data, g.sheet('학생').data, g.sheet('설정').data]), before, '미리 보기는 아무것도 안 바꿈');
+  assert.deepStrictEqual(Array.from(plan.stamped), ['[가짜] 현대소설 확인 테스트', '[가짜] 공통 어휘 점검', '[가짜] 사용 안 함', '[가짜] 정답 빠진 세트']);
+  assert.deepStrictEqual(Array.from(plan.turnedOff), ['[가짜] 고전시가 확인 테스트', '[가짜] 현대소설 확인 테스트', '[가짜] 공통 어휘 점검', '[가짜] 정답 빠진 세트']);
+  assert.deepStrictEqual([plan.raised, Array.from(plan.kept), Array.from(plan.noGrade)], [10, ['가상학생12'], ['가상학생13']]);
+
+  const res = g.ctx.newPeriod_(OLD_P, NEW_P, true, false);
+  assert.strictEqual(res.raised, 10);
+  assert.strictEqual(setRow(g, 'DEMO-B-1').시험기간, OLD_P);
+  assert.strictEqual(setRow(g, 'DEMO-OFF').시험기간, OLD_P, '사용 안 하던 세트도 기간은 채움');
+  assert.strictEqual(setRow(g, 'DEMO-A-1').시험기간, '2026-2학기 중간', '이미 적힌 기간은 그대로');
+  assert.strictEqual(setRow(g, 'DEMO-A-1').사용, '');
+  assert.deepStrictEqual([setRow(g, 'NEW-A-1').시험기간, setRow(g, 'NEW-A-1').사용], [NEW_P, 'Y'], '새 기간 세트는 그대로');
+  assert.deepStrictEqual(['가상학생01', '가상학생07', '가상학생10', '가상학생11', '가상학생12', '가상학생13'].map((n) => String(stu(g, n).학년)),
+    ['3', '2', '2', '고2', '3', '']);
+  assert.strictEqual(settingOf(g, '지금시험기간'), NEW_P);
+  assert.ok(g.sheet('세트').textCols.has(g.sheet('세트').data[0].indexOf('시험기간') + 1), '시험기간 칸은 글자 형식');
+
+  // 다음 시험이 끝났을 때: 학년은 안 올리고, 설정 탭 줄은 하나만
+  g.ctx.newPeriod_(NEW_P, '2027-1기말', false, false);
+  assert.strictEqual(settingOf(g, '지금시험기간'), '2027-1기말');
+  assert.strictEqual(g.sheet('설정').objects().filter((x) => String(x.항목).includes('시험기간')).length, 1);
+  assert.strictEqual(String(stu(g, '가상학생07').학년), '2');
+  assert.strictEqual(setRow(g, 'NEW-A-1').사용, '');
+  assert.strictEqual(setRow(g, 'NEW-A-1').시험기간, NEW_P);
+
+  assert.throws(() => g.ctx.newPeriod_('같은이름', '같은 이름', false, true), /이름이 같아요/);
+  assert.throws(() => g.ctx.newPeriod_('', NEW_P, false, true), /끝나는 시험기간/);
+  assert.throws(() => g.ctx.newPeriod_(OLD_P, '', false, true), /새 시험기간/);
+});
+
+test('시험기간 칸이 없는 예전 시트에서 메뉴 기능을 쓰면 시트 탭 만들기 안내 (v1.9.0)', () => {
+  const g = fresh();
+  const sh = g.sheet('세트');
+  const c = sh.data[0].indexOf('시험기간');
+  sh.data.forEach((row) => { row[c] = ''; });
+  assert.throws(() => g.ctx.newPeriod_(OLD_P, NEW_P, false, false), /시트 탭 만들기/);
+  assert.strictEqual(settingOf(g, '지금시험기간'), undefined, '실패하면 아무것도 안 바뀜');
+});
+
+test('새 시험기간 뒤 누적 리포트: 지금 기간이 기본, 지난 기간은 골라서, 같은 1주차라도 안 섞임 (v1.9.0)', () => {
+  const g = fresh({ now: '2026-12-10T18:00:00+09:00' });
+  const t1 = studentReady(g, '샘플고A', '가상학생01');
+  const t2 = studentReady(g, '샘플고A', '가상학생02');
+  const t3 = studentReady(g, '샘플고A', '가상학생03');
+  ok(g.call('submit', { token: t1, setId: 'DEMO-A-1', answers: KEY_A }));                                       // 100
+  ok(g.call('submit', { token: t2, setId: 'DEMO-A-1', answers: Object.assign({}, KEY_A, { 1: [1], 2: [2], 3: [] }) })); // 75
+  ok(g.call('submit', { token: t3, setId: 'DEMO-A-1', answers: Object.assign({}, KEY_A, { 1: [1] }) }));        // 91.7
+  g.ctx.newPeriod_(OLD_P, NEW_P, false, false);
+  addNewSet(g); // 시험기간 비움 = 지금 기간, 주차 1
+  g.advance(40 * 86400000);
+  ok(g.call('submit', { token: t1, setId: 'NEW-A-1', answers: { 1: [1], 2: [2], 3: [1], 4: [1] } }));           // 50
+  setStudent(g, '가상학생03', '상태', '퇴원');
+
+  const tt = teacherReady(g);
+  const cur = ok(g.call('teacherTrend', { token: tt, school: '샘플고A' }));
+  assert.deepStrictEqual(cur.periods, [{ name: OLD_P, current: false }, { name: NEW_P, current: true }]);
+  assert.deepStrictEqual([cur.period, cur.pastPeriod], [NEW_P, false]);
+  assert.deepStrictEqual(cur.weeks.map((w) => [w.label, w.avg, w.n]), [['1주차', 50, 1]], '지난 기간 1주차와 섞이지 않음');
+  assert.deepStrictEqual(cur.students.map((x) => x.name), ['가상학생01', '가상학생02', '가상학생04', '가상학생05', '가상학생06'], '지금 기간은 재원생');
+  assert.deepStrictEqual(cur.students[0].tags.map((x) => x.detail), ['시어의 의미'], '세부항목도 지금 기간만');
+
+  const old = ok(g.call('teacherTrend', { token: tt, school: '샘플고A', period: '2026-2 기말' })); // 띄어쓰기는 무시
+  assert.deepStrictEqual([old.period, old.pastPeriod], [OLD_P, true]);
+  assert.deepStrictEqual(old.weeks.map((w) => [w.label, w.avg, w.n]), [['1주차', 88.9, 3]]);
+  assert.deepStrictEqual(old.students.map((x) => [x.name, x.left]), [['가상학생01', false], ['가상학생02', false], ['가상학생03', true]], '지난 기간은 그때 낸 학생(퇴원생 포함)');
+  assert.deepStrictEqual(old.schools, ['샘플고A']);
+
+  const unknown = ok(g.call('teacherTrend', { token: tt, period: '없는 기간' }));
+  assert.strictEqual(unknown.period, NEW_P);
+});
+
+test('새 시험기간 뒤 학생 성적 추이·학부모 리포트도 지금 기간이 기본, 지난 기간은 골라서 (v1.9.0)', () => {
+  const g = fresh({ now: '2026-12-10T18:00:00+09:00' });
+  const t1 = studentReady(g, '샘플고A', '가상학생01');
+  const t4 = studentReady(g, '샘플고A', '가상학생04');
+  ok(g.call('submit', { token: t1, setId: 'DEMO-A-1', answers: KEY_A }));
+  g.ctx.newPeriod_(OLD_P, NEW_P, true, false);
+  addNewSet(g);
+  ok(g.call('submit', { token: t1, setId: 'NEW-A-1', answers: { 1: [1], 2: [2], 3: [3], 4: [1] } })); // 75
+
+  const my = ok(g.call('myTrend', { token: t1 }));
+  assert.deepStrictEqual(my.periods.map((x) => x.name), [OLD_P, NEW_P]);
+  assert.deepStrictEqual(my.weeks.map((w) => [w.label, w.score, w.sets.map((x) => x.title)]), [['1주차', 75, ['[가짜] 새 기간 1주차']]]);
+  assert.strictEqual(my.submitted, 1);
+  const myOld = ok(g.call('myTrend', { token: t1, period: OLD_P }));
+  assert.deepStrictEqual([myOld.period, myOld.weeks.map((w) => w.score)], [OLD_P, [100]]);
+  const my4 = ok(g.call('myTrend', { token: t4 }));
+  assert.deepStrictEqual([my4.periods.map((x) => x.name), my4.submitted], [[NEW_P], 0], '지난 기간 기록이 없으면 지금 기간만');
+
+  const code = parentCodes(g, ['가상학생01'])['가상학생01'];
+  const pt = parentReady(g, '샘플고A', '가상학생01', code);
+  const pr = ok(g.call('parentReport', { token: pt }));
+  assert.deepStrictEqual([pr.period, pr.submitted, pr.recent.map((x) => x.title)], [NEW_P, 1, ['[가짜] 새 기간 1주차']]);
+  assert.deepStrictEqual(pr.naesin.weeks.map((w) => w.score), [75]);
+  const prOld = ok(g.call('parentReport', { token: pt, period: OLD_P }));
+  assert.deepStrictEqual([prOld.submitted, prOld.recent.map((x) => x.title), prOld.naesin.weeks.map((w) => w.score)], [1, ['[가짜] 고전시가 확인 테스트'], [100]]);
+  assert.ok(prOld.tags.every((x) => x.unit === '고전시가'));
+  assert.ok(!JSON.stringify(pr).includes('가상학생04'));
+});
+
+test('새 시험기간 뒤 학생 화면: 지난 세트는 내려가고 새 세트만, 오늘 결과는 그대로 (v1.9.0)', () => {
+  const g = fresh({ now: '2026-12-18T17:00:00+09:00' });
+  const t = studentReady(g, '샘플고A', '가상학생01');
+  ok(g.call('submit', { token: t, setId: 'DEMO-A-1', answers: KEY_A }));
+  g.ctx.newPeriod_(OLD_P, NEW_P, true, false);
+  addNewSet(g);
+  const home = ok(g.call('studentHome', { token: t }));
+  assert.deepStrictEqual(home.sets.map((x) => x.setId), ['NEW-A-1']);
+  fail(g.call('getSet', { token: t, setId: 'DEMO-A-1' }), 'NO_SET');
+  ok(g.call('submit', { token: t, setId: 'NEW-A-1', answers: { 1: [1] } }));
+  const today = ok(g.call('teacherToday', { token: teacherReady(g) }));
+  assert.deepStrictEqual(today.sets.map((x) => x.setId).sort(), ['DEMO-A-1', 'NEW-A-1'], '오늘 결과는 기간과 상관없이 그날 낸 것 전부');
+  assert.deepStrictEqual(g.errors, []);
+});
+
 /* ── 실행 ── */
 
 let passed = 0;

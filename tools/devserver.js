@@ -137,8 +137,9 @@ function makeDemo() {
 const DEMO_PARENT_CODE = '135790';      // 가짜 학부모 처음 번호
 const DEMO_PARENT_PW = 'parent-demo';   // 가짜 학부모 비밀번호
 
-function start(port = 8765) {
+function start(port = 8765, opts = {}) {
   const g = makeDemo();
+  if (opts.setup) opts.setup(g); // v1.9.0: 캡처마다 가짜 자료를 더 만들 때
   const webDir = path.join(__dirname, '..');
   const PUBLIC = ['/index.html', '/teacher.html', '/report.html', '/parent.html', '/fill.html', '/fill.js'];
   const server = http.createServer((req, res) => {
